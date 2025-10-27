@@ -52,7 +52,6 @@ git commit -m "Initial Rails setup"
 # Gemfile
 gem 'couchbase'        # Couchbase SDK
 gem 'httparty'         # HTTP requests
-gem 'sidekiq'          # Background jobs
 gem 'turbo-rails'      # Already included
 gem 'stimulus-rails'   # Already included
 
@@ -231,17 +230,18 @@ Rails.logger.info "✓ Couchbase connected: #{ENV['COUCHBASE_BUCKET']}"
 module Hooparr
   class Application < Rails::Application
     # ... existing config
-    
-    # Use Couchbase for Rails cache
-    config.cache_store = :couchbase_store, {
-      connection_string: ENV.fetch("COUCHBASE_CONNECTION_STRING", "couchbase://localhost"),
-      username: ENV.fetch("COUCHBASE_USERNAME", "Administrator"),
-      password: ENV.fetch("COUCHBASE_PASSWORD", "password"),
-      bucket: ENV.fetch("COUCHBASE_CACHE_BUCKET", "hooparr_cache")
-    }
-    
-    # Background jobs
-    config.active_job.queue_adapter = :sidekiq
+
+    # Rails 8 uses Solid Cache by default (SQLite-backed)
+    # For production or if you need faster caching, use Couchbase's built-in memory cache:
+    # config.cache_store = :couchbase_store, {
+    #   connection_string: ENV.fetch("COUCHBASE_CONNECTION_STRING", "couchbase://localhost"),
+    #   username: ENV.fetch("COUCHBASE_USERNAME", "Administrator"),
+    #   password: ENV.fetch("COUCHBASE_PASSWORD", "password"),
+    #   bucket: ENV.fetch("COUCHBASE_CACHE_BUCKET", "hooparr_cache")
+    # }
+
+    # Background jobs - Rails 8 uses Solid Queue by default
+    config.active_job.queue_adapter = :solid_queue
   end
 end
 ```
@@ -269,14 +269,11 @@ COUCHBASE_PASSWORD=password
 COUCHBASE_BUCKET=hooparr
 COUCHBASE_CACHE_BUCKET=hooparr_cache
 
-# Redis (minimal - for Sidekiq only)
-REDIS_URL=redis://localhost:6379/0
-
-# Sidekiq
-SIDEKIQ_CONCURRENCY=5
-
 # Rails
 RAILS_ENV=development
+
+# Note: Rails 8 uses Solid Queue (no Redis needed for development)
+# Solid Queue uses SQLite by default for job queue storage
 ```
 
 **Create `.env.example` (commit this):**
@@ -294,9 +291,6 @@ COUCHBASE_USERNAME=Administrator
 COUCHBASE_PASSWORD=password
 COUCHBASE_BUCKET=hooparr
 COUCHBASE_CACHE_BUCKET=hooparr_cache
-
-REDIS_URL=redis://localhost:6379/0
-SIDEKIQ_CONCURRENCY=5
 ```
 
 **Add to `.gitignore`:**
@@ -401,42 +395,49 @@ Rails.application.routes.draw do
 end
 ```
 
-### Step 10: Setup Redis (for Sidekiq)
+### Step 10: Solid Queue Configuration (Rails 8 Background Jobs)
 
-**Using Docker:**
+Rails 8 includes Solid Queue by default - no Redis required! Solid Queue uses your database (SQLite in development) to store background jobs.
+
+**Already configured by default:**
+- Job queue storage: SQLite (development) or your production DB
+- Queue adapter: `solid_queue` (set in config/application.rb)
+- Web UI available via Mission Control Jobs (optional)
+
+**Optional: Install Mission Control for job monitoring:**
 ```bash
-docker run -d \
-  --name redis \
-  -p 6379:6379 \
-  redis:7-alpine \
-  redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+bundle add mission_control-jobs
 ```
 
-**Configure Sidekiq:**
-```ruby
-# config/initializers/sidekiq.rb
-Sidekiq.configure_server do |config|
-  config.redis = { url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/0') }
-end
+Then visit `http://localhost:3000/jobs` to see your background jobs dashboard.
 
-Sidekiq.configure_client do |config|
-  config.redis = { url: ENV.fetch('REDIS_URL', 'redis://localhost:6379/0') }
-end
-```
+**Note:** Solid Queue runs automatically with `bin/dev` - no separate process needed!
 
 ### Step 11: Start Development Environment
+
+**Option 1: Use bin/dev (Recommended - starts everything):**
+```bash
+./bin/dev
+```
+
+This starts:
+- Rails server
+- Solid Queue worker (background jobs)
+- Tailwind CSS watcher
+
+**Option 2: Manual start (separate terminals):**
 
 **Terminal 1 - Rails server:**
 ```bash
 rails server
 ```
 
-**Terminal 2 - Sidekiq:**
+**Terminal 2 - Solid Queue:**
 ```bash
-bundle exec sidekiq
+bin/jobs
 ```
 
-**Terminal 3 - Tailwind watcher (if needed):**
+**Terminal 3 - Tailwind watcher:**
 ```bash
 rails tailwindcss:watch
 ```
@@ -469,10 +470,10 @@ rails console
 > Rails.cache.read("test")
 # Should return: "value"
 
-# Test Sidekiq
+# Test Solid Queue (background jobs)
 rails console
 > UpdateLiveScoresJob.perform_later
-# Check Sidekiq logs for execution
+# Check rails server logs or bin/jobs output for execution
 ```
 
 ---
@@ -549,24 +550,27 @@ rails tailwindcss:build
 
 **Solutions:**
 ```bash
-# 1. Check Sidekiq is running
-ps aux | grep sidekiq
+# 1. Check Solid Queue is running
+ps aux | grep solid_queue
+# Should see bin/jobs process if running manually
 
-# 2. Check Redis connection
-redis-cli ping
-# Should return: PONG
-
-# 3. Check job queue
+# 2. Check job queue
 rails console
-> Sidekiq::Queue.new.size
-# Should show number of pending jobs
+> SolidQueue::Job.count
+# Should show number of jobs
 
-# 4. Check Sidekiq logs
-tail -f log/sidekiq.log
+# 3. Check Rails logs
+tail -f log/development.log
+# Look for job execution messages
 
-# 5. Restart Sidekiq
-pkill -9 sidekiq
-bundle exec sidekiq
+# 4. Restart Solid Queue
+# If using bin/dev, restart the whole process
+# If manual: pkill -f bin/jobs && bin/jobs
+
+# 5. Check database connection
+rails console
+> ActiveRecord::Base.connection.active?
+# Should return: true
 ```
 
 ### Issue: Turbo not updating live scores
@@ -599,32 +603,27 @@ tail -f log/development.log | grep "Turbo::StreamsChannel"
 ### Daily Startup
 
 ```bash
-# Start all services with one script
-# Create bin/dev (make executable: chmod +x bin/dev)
+# Rails 8 includes bin/dev by default!
+# It uses Procfile.dev to start all services
 
-#!/bin/bash
-# bin/dev
+# Optional: Customize bin/dev to start Couchbase
+# Edit the existing bin/dev file and add:
 
 # Start Couchbase (if using Docker)
-docker start couchbase redis
+docker start couchbase 2>/dev/null || true
 
-# Wait for services
-sleep 3
-
-# Start Rails, Sidekiq, and Tailwind in parallel
-trap 'kill 0' EXIT
-
-rails server &
-bundle exec sidekiq &
-rails tailwindcss:watch
-
-wait
+# Then the original bin/dev content runs Rails + Solid Queue + Tailwind
 ```
 
 **Then just run:**
 ```bash
 ./bin/dev
 ```
+
+The default `Procfile.dev` already includes:
+- Web server (Rails)
+- Jobs (Solid Queue)
+- CSS (Tailwind watcher)
 
 ### Testing Changes
 
@@ -674,7 +673,7 @@ rails console
 - Domain name
 - Hosting (Render, Heroku, Fly.io, or VPS)
 - Couchbase Capella account (free tier)
-- Redis hosting (if using separate from Couchbase)
+- Production database for Solid Queue (PostgreSQL or MySQL recommended)
 
 ### Step 1: Setup Couchbase Capella
 
@@ -712,15 +711,13 @@ services:
         sync: false
         
   - type: worker
-    name: hooparr-sidekiq
+    name: hooparr-jobs
     env: ruby
     buildCommand: bundle install
-    startCommand: bundle exec sidekiq
+    startCommand: bin/jobs
     envVars:
       - key: RAILS_ENV
         value: production
-      - key: REDIS_URL
-        sync: false
 ```
 
 **Deploy:**
@@ -748,7 +745,8 @@ COUCHBASE_PASSWORD=<capella-password>
 COUCHBASE_BUCKET=hooparr
 COUCHBASE_CACHE_BUCKET=hooparr_cache
 
-REDIS_URL=<redis-url>
+# Optional: Use Couchbase for caching instead of Solid Cache
+# See Step 5 in config/application.rb for configuration
 ```
 
 ### Step 4: SSL/HTTPS
@@ -800,8 +798,10 @@ end
 # Check Rails logs
 tail -f log/development.log
 
-# Check Sidekiq logs  
-tail -f log/sidekiq.log
+# Check Solid Queue jobs
+rails console
+> SolidQueue::Job.all
+> SolidQueue::Job.where(finished_at: nil)  # Pending jobs
 
 # Check what's in Couchbase
 rails console
@@ -819,11 +819,11 @@ rails console
 # Clear all caches
 rails console
 > Rails.cache.clear
-> Sidekiq::Queue.new.clear
+> SolidQueue::Job.delete_all  # Clear job queue (use with caution!)
 
 # Restart everything
-docker restart couchbase redis
-pkill -9 rails sidekiq
+docker restart couchbase
+pkill -f bin/dev
 ./bin/dev
 ```
 
@@ -853,7 +853,7 @@ After setup is complete:
 ## Maintenance
 
 ### Weekly Tasks
-- Check Sidekiq queue depth
+- Check Solid Queue job status (SolidQueue::Job.count)
 - Review error logs
 - Monitor cache hit rates
 - Check API rate limits

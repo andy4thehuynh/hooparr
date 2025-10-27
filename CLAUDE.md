@@ -4,8 +4,8 @@
 Mobile-first ESPN Fantasy Basketball enhancement. Rails + Couchbase + daisyUI.
 
 ## Tech Stack
-- Rails 7 + Turbo/Hotwire
-- Couchbase (DB + Cache)
+- Rails 8 + Turbo/Hotwire + Solid Queue
+- Couchbase (DB + optional Cache)
 - daisyUI + Tailwind
 - ESPN Fantasy API + NBA.com CDN
 
