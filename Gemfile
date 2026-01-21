@@ -60,6 +60,11 @@ group :development, :test do
 
   gem "dotenv-rails", "~> 3.1.8"
   gem "pry-rails", "~> 0.3.11"
+
+  # RSpec testing framework
+  gem "rspec-rails", "~> 7.1"
+  gem "factory_bot_rails", "~> 6.4"
+  gem "faker", "~> 3.5"
 end
 
 group :development do
@@ -71,4 +76,11 @@ group :test do
   # Use system testing [https://guides.rubyonrails.org/testing.html#system-testing]
   gem "capybara"
   gem "selenium-webdriver"
+
+  # API mocking and recording
+  gem "vcr", "~> 6.3"
+  gem "webmock", "~> 3.24"
+
+  # Additional matchers for RSpec
+  gem "shoulda-matchers", "~> 6.4"
 end
